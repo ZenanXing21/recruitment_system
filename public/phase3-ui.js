@@ -1,0 +1,160 @@
+import {createImportTask} from './import-task.js';
+import {createScoreQueue} from './score-task.js';
+import {createServerScoreQueue} from './server-score-task.js';
+const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const btn=(label,act,id='',cls='btn secondary')=>`<button type="button" class="${cls}" data-p3="${act}" data-id="${e(id)}">${e(label)}</button>`;
+const opt=(v,label,selected)=>`<option value="${e(v)}" ${String(v)===String(selected??'')?'selected':''}>${e(label)}</option>`;
+const field=(label,name,value='',type='text')=>`<label class="field"><span>${e(label)}</span><input name="${name}" type="${type}" value="${e(value)}"></label>`;
+const area=(label,name,v='',rows=5)=>`<label class="field full"><span>${e(label)}</span><textarea name="${name}" rows="${rows}">${e(v)}</textarea></label>`;
+const phaseStatus=s=>({pending:'待解析',parsed:'待建档',failed:'解析失败',confirmed:'已导入'}[s]||s);
+const tag=s=>`<span class="status-label ${s==='confirmed'?'status-5':s==='failed'?'status-6':s==='parsed'?'status-0':'status-7'}">${e(phaseStatus(s))}</span>`;
+const get=(fd,name)=>String(fd.get(name)||'');
+const toBase64=file=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=reject;reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.readAsDataURL(file);});
+export function createPhase3UI({api,openDialog,refresh,navigate,getData,jobForm,canReadLocalFolder=()=>true,useServerScores=()=>false}){
+ let batchIds=[],noticeTimer;
+ const providerUnavailable=message=>/连接|网络|鉴权|身份验证|HTTP (401|402|403|404|429)|尚未配置|超时|DNS|模型配置已变更/i.test(message||'');
+ const consentKeyFor=model=>'resume-portfolio-auto:'+model.baseURL+':'+model.model;
+ const remembered=model=>localStorage.getItem(consentKeyFor(model))==='yes';
+ const hasJD=app=>{const job=getData().jobs.find(j=>j.id===app.job_id);return !!job?.jd?.trim()&&job.status==='open'&&!app.archived_at;};
+ const task=createImportTask({onChange:renderImportTask,onFinish:async()=>{await refresh();}});
+ const scores=createScoreQueue({api,onChange:renderScoreTask,onFinish:refresh});
+ const serverScores=createServerScoreQueue({api,enabled:useServerScores,onChange:renderScoreTask,onFinish:refresh,onError:notice});
+ const scoreQueue=()=>useServerScores()?serverScores:scores;
+ function renderScoreTask(state){
+  let el=document.querySelector('.score-task');
+  if(!state){el?.remove();return;}
+  if(!el){el=document.createElement('aside');el.className='score-task import-task-look';el.setAttribute('role','status');document.body.append(el);}
+  const counts='已处理 '+state.done+'/'+state.total+' · 成功 '+state.success+' · 失败 '+(state.failed-state.skipped)+' · 未执行 '+state.skipped+(state.pending?' · 待评估 '+state.pending:'')+(state.queued?' · 排队 '+state.queued+(state.server?' 项':' 批'):'');
+  const ms=state.metrics;const perf=ms&&ms.attempts>0?'平均模型耗时 '+(ms.model_ms/Math.max(1,ms.scored_items)/1000).toFixed(1)+' 秒 · 请求 '+ms.attempts+' · 格式重试 '+ms.retries+' · Token '+(ms.total_tokens==null?'未返回':ms.total_tokens.toLocaleString('zh-CN')+(ms.usage_calls<ms.attempts?'（部分统计）':'')):'';
+  el.innerHTML=`<div class="import-task-head"><b>${state.running?'后台评分中':'评分处理完成'}</b><button type="button" class="btn small quiet" data-score-toggle>${state.expanded?'收起':'展开详情'}</button>${state.running?'':'<button type="button" class="btn small quiet" data-score-close aria-label="关闭提醒">×</button>'}</div>${state.running?`<progress aria-label="评分进度" ${state.total?'max="'+state.total+'" value="'+state.done+'"':''}></progress>`:''}<p>${e(counts)}</p>${state.running&&state.activeCount?'<p class="score-current">并发评分 '+state.activeCount+'/3</p>':''}${perf?'<p class="score-current">'+e(perf)+'</p>':''}${state.running&&state.current?`<p class="score-current">${e(state.current)}</p>`:''}${state.expanded?`<div class="import-task-details">${state.details.length?state.details.map(d=>'<p>'+e(d)+'</p>').join(''):'<p>暂无异常详情</p>'}</div>`:''}<div class="import-task-footer">${state.running?`<small>${state.server?'评分在服务端继续，重新打开页面可查看进度。':'可继续使用工作台，请勿关闭或刷新本标签页。'}</small>`:state.retryIds.length?'<button type="button" class="btn small secondary" data-score-retry>重评失败项</button>':''}</div>`;
+  el.querySelector('[data-score-toggle]').onclick=()=>scoreQueue().toggle();
+  const close=el.querySelector('[data-score-close]');if(close)close.onclick=()=>scoreQueue().dismiss();
+  const retry=el.querySelector('[data-score-retry]');if(retry)retry.onclick=()=>score(state.retryIds).catch(err=>notice(err.message));
+ }
+ function enqueueScores(ids,model,label='AI 评分'){return scoreQueue().enqueue({ids,model,label});}
+ function enqueueJobScores(jobId,model,label='补充 JD 后自动评分'){return scoreQueue().enqueue({jobId,model,label});}
+ function renderImportTask(state){
+  let el=document.querySelector('.import-task');
+  if(!state){el?.remove();return;}
+  if(!el){el=document.createElement('aside');el.className='import-task';el.setAttribute('role','status');document.body.append(el);}
+  el.innerHTML=`<div class="import-task-head"><b>${e(state.running?state.title:state.error?'导入任务中断':'导入处理完成')}</b><button type="button" class="btn small quiet" data-task-toggle>${state.expanded?'收起':'展开详情'}</button>${state.running?'':'<button type="button" class="btn small quiet" data-task-close aria-label="关闭提醒">×</button>'}</div>${state.running?`<progress aria-label="简历导入进度" ${state.total!=null&&state.total>0?'max="'+state.total+'" value="'+state.done+'"':''}></progress>`:''}<p>${e(state.message)}</p>${state.error?`<p class="import-task-error">${e(state.error)}</p>`:''}${state.expanded?`<div class="import-task-details">${state.details.length?state.details.map(d=>'<p>'+e(d)+'</p>').join(''):'<p>暂无详细记录</p>'}</div>`:''}<div class="import-task-footer">${state.running?'<small>可继续使用工作台，请勿关闭或刷新本标签页。</small>':'<button type="button" class="btn small secondary" data-task-records>查看导入记录</button>'}</div>`;
+  el.querySelector('[data-task-toggle]').onclick=()=>task.toggle();
+  const close=el.querySelector('[data-task-close]');if(close)close.onclick=()=>task.dismiss();
+  const records=el.querySelector('[data-task-records]');if(records)records.onclick=async()=>{try{await navigate('/candidates');await queue();task.dismiss();}catch(err){notice(err.message);}};
+ }
+ function alreadyImporting(){if(!task.state?.running)return false;renderImportTask(task.state);return true;}
+ function beginImport(title,work){if(!task.start(title,work))throw Error('已有导入任务正在执行，请等待完成');}
+ const importAuth=(enabled,model)=>({confirm_external:enabled,...(enabled?{expected_base_url:model.baseURL,expected_model:model.model}:{})});
+ globalThis.window?.addEventListener('beforeunload',ev=>{if(task.state?.running||scores.state?.running){ev.preventDefault();ev.returnValue='';}});
+ function notice(message,{busy=false,details=[],action=null}={}){
+  clearTimeout(noticeTimer);let el=document.querySelector('.operation-notice');
+  if(!el){el=document.createElement('aside');el.className='operation-notice';el.setAttribute('role','status');document.body.append(el);}
+  el.replaceChildren();const msg=document.createElement('div');msg.textContent=message;el.append(msg);
+  if(details.length){const disclosure=document.createElement('details'),summary=document.createElement('summary');summary.textContent='查看未完成详情';disclosure.append(summary);for(const detail of details){const line=document.createElement('p');line.textContent=detail;disclosure.append(line);}el.append(disclosure);}
+  if(action){const button=document.createElement('button');button.type='button';button.className='btn small secondary';button.textContent=action.label;button.onclick=action.run;el.append(button);}
+  if(!busy){const close=document.createElement('button');close.className='notice-close';close.type='button';close.setAttribute('aria-label','关闭提示');close.textContent='×';close.onclick=()=>el.remove();el.append(close);if(!details.length&&!action)noticeTimer=setTimeout(()=>el.remove(),8000);}
+ }
+ function jobSelect(jobs,selected){return `<select name="job_id" aria-label="目标岗位">${opt('','自动匹配岗位',selected)}${jobs.filter(j=>j.status==='open').map(j=>opt(j.id,j.title,selected)).join('')}</select>`;}
+ function scoreTag(app){if(app.score_pending_material)return btn('资料解析异常','evaluation',app.id,'btn small secondary');if(app.score_pending_evidence)return btn('证据不足 · 待核实','evaluation',app.id,'btn small secondary');if(app.score_pending_portfolio)return btn('作品集待评估','evaluation',app.id,'btn small secondary');return app.score===null||app.score===undefined?'<span class="status-label status-7">未评估</span>':`<button type="button" data-p3="evaluation" data-id="${app.id}" class="score-pill ${app.score>=getData().threshold?'high-score':''}">${app.score} 分${app.score_needs_review?' · 待核实':''}</button>`;}
+ function scoreActions(app){if(app.archived_at)return '';return `${app.score==null?(hasJD(app)?btn('重试评分','score',app.id,'btn small secondary'):(getData().jobs.find(j=>j.id===app.job_id)?.status==='closed'?'':'<span class="muted-text">待补充 JD</span>')):''}${app.score!=null&&app.score>=getData().threshold?`<button class="btn small primary" type="button" data-p4="outline" data-id="${app.id}">生成面试提纲</button>`:''}`;}
+ function importButtons(){return `<div class="row-actions">${canReadLocalFolder()?btn('读取文件夹','folder','','btn primary'):''}${btn('导入简历','upload')}${btn('导入记录','queue')}</div>`;}
+ async function folder(){
+  if(alreadyImporting())return;
+  const [saved,model]=await Promise.all([api('/api/resumes/folder/settings'),api('/api/model/status')]);
+  const consentKey='resume-portfolio-auto:'+model.baseURL+':'+model.model;
+  const selected=saved.path;
+  const dialog=openDialog('读取本地简历文件夹',`<div class="form-grid"><label class="field full"><span>简历文件夹完整路径</span><input name="path" required value="${e(selected)}" placeholder="从资源管理器复制文件夹路径"></label><div class="field full"><button type="button" class="btn secondary choose-folder">选择文件夹</button><p class="muted-text picker-status" aria-live="polite">可直接填写路径，也可打开系统选择器。</p></div></div><p class="muted-text">包含子文件夹，支持 PDF、DOCX、TXT（每份最多 50MB）。简历与作品集自动分类、同名无歧义时关联，按内容去重；新岗位自动创建，待补充 JD。源文件不修改。</p><div class="consent-warning"><label><input type="checkbox" name="external" ${model.configured&&localStorage.getItem(consentKey)==='yes'?'checked':''} ${model.configured?'':'disabled'}> ${model.configured?'授权发送简历、作品集文字及已有岗位 JD 到 '+e(model.baseURL)+' · '+e(model.model)+'，自动结构化与评分；未授权或模型异常时，仅本地建档。':'模型未配置，将仅本地建档。'}</label></div><div class="folder-summary" aria-live="polite"></div><div class="upload-results" aria-live="polite"></div>`,async(fd,form)=>{
+   let useModel=fd.get('external')==='on'&&model.configured;const path=String(fd.get('path')||'').trim();if(!path)throw Error('请输入文件夹路径');localStorage.setItem(consentKey,useModel?'yes':'no');
+   beginImport('简历文件夹导入中',async update=>{
+    update({message:'正在读取文件夹…'});
+    const scan=await api('/api/resumes/folder/scan','POST',{path});
+    let imported=0,duplicate=0,failed=0,pending=0,unclassified=0,newJobs=0,modelDown=false;const details=[];
+    const message=finished=>`已处理 ${finished}/${scan.files.length} 份 · 新导入 ${imported} · 已存在 ${duplicate} · 失败 ${failed} · 待分类 ${unclassified} · 新岗位 ${newJobs} · 待 JD ${pending}${scan.truncated?' · 已达读取上限':''}${scan.warnings.length?' · '+scan.warnings.length+' 个子文件夹无法读取':''}${modelDown?' · 模型异常，已切换本地模式':''}`;
+    update({total:scan.files.length,done:0,message:message(0)});
+    for(const [i,f] of scan.files.entries()){
+     try{
+      const r=await api('/api/resumes/folder/import','POST',{scan_id:scan.scan_id,relative_path:f.relative_path,...importAuth(useModel,model)});
+      if(r.failed){failed++;details.push(f.relative_path+'：'+(r.resume.parse_error||'未提取到文字'));}
+      else{if(r.duplicate)duplicate++;else imported++;if(r.new_job)newJobs++;if(r.needs_jd)pending++;if(r.portfolio?!r.candidate_id:!r.job_id)unclassified++;
+       details.push(f.relative_path+'：'+(r.duplicate?'已存在':'已导入')+(r.needs_jd?' · 待补 JD':'')+(r.scoring_error?' · 评分待重试：'+r.scoring_error:'')+(r.structure_error?' · 本地建档：'+r.structure_error:'')+(r.warning?' · '+r.warning:''));
+       if(providerUnavailable(r.structure_error)||providerUnavailable(r.scoring_error)){useModel=false;modelDown=true;}
+      }
+     }catch(err){failed++;details.push(f.relative_path+'：'+err.message);}
+     update({done:i+1,message:message(i+1),details:[...details]});
+    }
+    return {message:scan.files.length?message(scan.files.length):'未发现可导入的 PDF、DOCX 或 TXT 文件。',details};
+   });
+   return true;
+  },'开始后台导入');
+  const pickButton=dialog.querySelector('.choose-folder'),status=dialog.querySelector('.picker-status'),pathInput=dialog.querySelector('[name=path]');pickButton.onclick=async()=>{const before=pathInput.value;pickButton.disabled=true;status.textContent='正在打开 Windows 选择窗口；若未显示，可直接填写路径并导入。';try{const r=await api('/api/resumes/folder/pick','POST',{});if(!dialog.open)return;if(!r.cancelled&&pathInput.value===before)pathInput.value=r.path;status.textContent=r.cancelled?'已取消选择，可填写路径或重新选择。':'已选择文件夹。';}catch(err){status.textContent=err.message+'；可直接填路径。';}finally{pickButton.disabled=false;}};void pickButton.onclick();
+ }
+ function modelPanel(status){return `<section class="panel"><div class="panel-head"><h2>模型配置</h2>${btn('配置模型','model','','btn primary')}</div><div class="model-config-summary"><span class="status-label ${status?.configured?'status-5':'status-0'}">${status?.configured?(status.available?'已验证调用':'已配置 · 待验证'):'未配置'}</span><span>${e(status?.model||'未选择模型')}</span>${status?.configured&&remembered(status)?btn('取消评分记忆授权','revoke-scoring') :''}<span class="muted-text">API Key 仅保存在本机。已授权的同一模型可直接评分；更换模型或撤销授权后重新确认。</span></div></section>`;}
+ function settingsButton(){return btn(`高分阈值 ${getData().threshold} 分`,'threshold');}
+ function batchButton(ids){const eligible=getData().apps.filter(a=>ids.includes(a.id)&&hasJD(a));const pending=eligible.filter(a=>a.score==null);batchIds=(pending.length?pending:eligible).map(a=>a.id);return batchIds.length?btn(`批量重评 (${batchIds.length})`,'batch','','btn secondary'):'';}
+ async function autoProcess(row,jobId,consent,model){
+  const deferred=consent&&useServerScores();
+  const result=await api('/api/resumes/'+row.id+'/auto','POST',{job_id:jobId||null,
+   ...(deferred?{defer_scoring:true}:{}),...(model?importAuth(consent,model):{confirm_external:consent})});
+  if(deferred&&result.score_ready)enqueueScores([result.application_id],model,'导入后自动评分');
+  return result;
+ }
+ function resultRow(r,duplicate=false){if(r.portfolio)return `<div><b>${e(r.resume.original_name)}</b><p>${r.candidate_id?'作品集已关联':'作品集待关联'}${r.import_warning?' · '+e(r.import_warning):''}${r.scoring_error?' · '+e(r.scoring_error):''}</p></div>${r.candidate_id?btn('查看候选人','view-candidate',r.candidate_id,'btn small secondary'):''}${btn('查看/关联作品集','review',r.resume.id,'btn small secondary')}`;return `<div><b>${e(r.resume.original_name)}</b><p>${e(r.job_title?'已关联 '+r.job_title:'已创建候选人 · 待选择岗位')}${r.score!=null?' · '+r.score+' 分':''}${r.structure_error?' · 本地建档（模型：'+e(r.structure_error)+'）':''}${r.scoring_error?' · '+e(r.scoring_error):''}${r.import_warning?' · '+e(r.import_warning):''}</p></div>${tag(r.resume.parse_status)}${btn('查看候选人','view-candidate',r.candidate_id,'btn small secondary')}${!r.application_id?btn('关联岗位','review',r.resume.id,'btn small secondary'):''}${r.scoring_error&&r.application_id?btn('重试评分','score',r.application_id,'btn small secondary'):''}`;}
+ async function upload(){if(alreadyImporting())return;const model=await api('/api/model/status');const consentKey='resume-portfolio-auto:'+model.baseURL+':'+model.model;const previous=localStorage.getItem(consentKey)==='yes';const p=new URLSearchParams(location.search);const selected=p.get('job_id')||(location.pathname==='/jobs'?p.get('id'):null);openDialog('批量导入简历',`<div class="form-grid"><label class="field full"><span>目标岗位（自动识别文件名；可手动覆盖）</span>${jobSelect(getData().jobs,selected)}</label><label class="field full"><span>选择 PDF、DOCX、TXT（每份最多 50MB，可多选）</span><input type="file" name="files" multiple accept=".pdf,.docx,.txt"></label></div><p class="muted-text import-note">本地提取文字，授权后模型仅接收文本进行结构化和岗位匹配评分；失败时自动本地建档。文件名岗位匹配不明确时等待人工选择。</p><div class="consent-warning"><label><input type="checkbox" name="external" ${previous?'checked':''} ${model.configured?'':'disabled'}> ${model.configured?'授权向 '+e(model.baseURL)+' · '+e(model.model)+' 发送简历、作品集文字，完善资料及评分（未授权也可本地建档）。':'尚未配置模型，仍会自动本地建档。'}</label></div><div class="upload-results" aria-live="polite"></div>`,async fd=>{
+  const files=fd.getAll('files').filter(f=>f instanceof File&&f.size).sort((a,b)=>Number(/作品集|portfolio/i.test(a.name)&&!/简历|resume/i.test(a.name))-Number(/作品集|portfolio/i.test(b.name)&&!/简历|resume/i.test(b.name)));
+  if(!files.length)throw Error('请选择文件');if(files.length>30)throw Error('一次最多导入 30 份简历');
+  let useModel=fd.get('external')==='on'&&model.configured;const jobId=fd.get('job_id')?Number(fd.get('job_id')):null;localStorage.setItem(consentKey,useModel?'yes':'no');
+  beginImport('批量简历导入中',async update=>{
+   let imported=0,duplicate=0,failed=0,modelDown=false;const details=[];
+   const message=done=>'已处理 '+done+'/'+files.length+' 份 · 新导入 '+imported+' · 已存在 '+duplicate+' · 失败 '+failed+(modelDown?' · 模型异常，已切换本地模式':'');
+   update({total:files.length,done:0,message:message(0)});
+   for(const [i,file] of files.entries()){
+    try{if(file.size>50*1024*1024)throw Error('超过50MB限制');
+     const result=await api('/api/resumes','POST',{filename:file.name,base64:await toBase64(file),job_id:jobId});const r=result.resume;
+     if(r.extracted_text||r.document_kind==='portfolio'){
+      const done=await autoProcess(r,jobId,useModel,model);if(result.duplicate)duplicate++;else imported++;
+      details.push(file.name+'：'+(result.duplicate?'已存在':'已导入')+(done.structure_error?' · 本地建档：'+done.structure_error:'')+(done.scoring_error?' · 评分待重试：'+done.scoring_error:'')+(done.import_warning?' · '+done.import_warning:''));
+      if(providerUnavailable(done.structure_error)||providerUnavailable(done.scoring_error)){useModel=false;modelDown=true;}
+     }else{failed++;details.push(file.name+'：'+(r.parse_error||'文字未提取，请查看导入记录'));}
+    }catch(err){failed++;details.push(file.name+'：'+err.message);}
+    update({done:i+1,message:message(i+1),details:[...details]});
+   }
+   return {message:message(files.length),details};
+  });return true;
+ },'开始后台导入');}
+ async function queue(candidateId){const rows=await api('/api/resumes'+(candidateId?`?candidate_id=${candidateId}`:''));const pending=rows.filter(r=>!r.candidate_id&&(r.parse_status==='parsed'||r.document_kind==='portfolio')).sort((a,b)=>Number(a.document_kind==='portfolio')-Number(b.document_kind==='portfolio'));const model=await api('/api/model/status');const consentKey='resume-portfolio-auto:'+model.baseURL+':'+model.model;openDialog(candidateId?'候选人文件':'简历与作品集导入记录',`${pending.length?`<div class="consent-warning"><label><input type="checkbox" name="external" ${model.configured&&localStorage.getItem(consentKey)==='yes'?'checked':''} ${model.configured?'':'disabled'}> ${model.configured?'授权发送简历、作品集文字至 '+e(model.baseURL)+' · '+e(model.model)+'，完善结构化和评分；不勾选也会本地建档。':'模型尚未配置，将直接本地建档。'}</label></div>`:''}<div class="import-queue" data-queue-candidate="${candidateId||''}">${rows.length?rows.map(r=>`<div class="upload-row"><div><b>${e(r.original_name)}</b><p>${r.document_kind==='portfolio'?'作品集 · ':r.document_kind==='combined'?'简历与作品集 · ':''}${e(r.parse_error||`${r.text_length} 字 · ${r.candidate_id?'已绑定档案':'等待处理'}`)}</p></div>${tag(r.parse_status)}<div class="row-actions"><a href="/api/resumes/${r.id}/download" class="btn small secondary" download>原件</a>${r.parse_status==='failed'||r.parse_status==='pending'?btn('重新识别','retry',r.id,'btn small quiet'):''}${btn('查看/修改','review',r.id,'btn small primary')}</div></div>`).join(''):'<p>暂无导入文件</p>'}</div>`,pending.length?async fd=>{
+  if(alreadyImporting())throw Error('已有导入任务，请等待完成');
+  let useModel=fd.get('external')==='on'&&model.configured;localStorage.setItem(consentKey,useModel?'yes':'no');
+  beginImport('剩余简历后台处理中',async update=>{
+   let success=0,failed=0,modelDown=false;const details=[];
+   const message=n=>'已处理 '+n+'/'+pending.length+' 份 · 成功 '+success+' · 失败 '+failed+(modelDown?' · 模型异常，已切换本地模式':'');
+   update({total:pending.length,done:0,message:message(0)});
+   for(const [i,r] of pending.entries()){
+    try{const done=await autoProcess(r,null,useModel,model);success++;details.push(r.original_name+'：已处理'+(done.structure_error?' · '+done.structure_error:'')+(done.scoring_error?' · 评分待重试：'+done.scoring_error:'')+(done.import_warning?' · '+done.import_warning:''));if(providerUnavailable(done.structure_error)||providerUnavailable(done.scoring_error)){useModel=false;modelDown=true;}}
+    catch(err){failed++;details.push(r.original_name+'：'+err.message);}
+    update({done:i+1,message:message(i+1),details:[...details]});
+   }
+   return {message:message(pending.length),details};
+  });return true;
+ }:null,'自动导入剩余简历');}
+ async function review(resumeId,back){const r=await api(`/api/resumes/${resumeId}`);if(r.document_kind==='portfolio')return reviewPortfolio(r,back);const jobs=getData().jobs,candidates=getData().candidates,bound=candidates.find(c=>c.id===r.candidate_id);const s={...(r.structured||{}),...(bound?{name:bound.name,contact:bound.contact,education:bound.education,experience:bound.experience,skills:bound.skills}: {})};const p=new URLSearchParams(location.search);const target=p.get('job_id')||(location.pathname==='/jobs'?p.get('id'):null)||r.target_job_id;const model=await api('/api/model/status');openDialog('查看 / 修改简历',`<div class="review-file"><b>${e(r.original_name)}</b>${tag(r.parse_status)}<a href="/api/resumes/${r.id}/download" class="btn small secondary" download>下载原件</a></div>${r.parse_error?`<div class="feedback error">${e(r.parse_error)}；可手工补全文本。</div>`:''}${s.missing?.length?`<div class="phase-note">待核实：${e(s.missing.join('、'))}</div>`:''}<div class="form-grid"><label class="field full"><span>候选人档案（已有档案优先，防止重复）</span><select name="candidate_id" aria-label="候选人档案">${opt('','新建候选人',r.candidate_id)}${candidates.map(c=>opt(c.id,`${c.name} · #${c.id}`,r.candidate_id)).join('')}</select></label><label class="field full"><span>目标岗位</span>${jobSelect(jobs,target)}</label>${field('姓名','name',s.name)}${field('联系电话','phone',s.contact?.phone)}${field('邮箱','email',s.contact?.email)}${field('技能（逗号分隔）','skills',s.skills?.join('，'))}${area('教育经历','education',s.education,3)}${area('工作 / 项目经历','experience',s.experience,4)}${area('原文 / 人工校正文本','text',r.extracted_text,12)}</div><p class="muted-text">已绑定档案可直接修改资料；新关联已有候选人时不会覆盖原资料。这里校正的文本会保存在当前简历版本。</p>${model.configured?`<div class="consent-warning"><label><input type="checkbox" name="auto_score" checked> 关联岗位后自动评分（发送简历、作品集文本和 JD 至 ${e(model.baseURL)} · ${e(model.model)}）</label></div>`:''}`,async fd=>{const result=await api(`/api/resumes/${resumeId}/confirm`,'POST',{text:get(fd,'text'),candidate_id:fd.get('candidate_id')?Number(fd.get('candidate_id')):null,update_candidate:Boolean(r.candidate_id),job_id:fd.get('job_id')?Number(fd.get('job_id')):null,candidate:{name:get(fd,'name'),contact:{phone:get(fd,'phone'),email:get(fd,'email')},education:get(fd,'education'),experience:get(fd,'experience'),skills:get(fd,'skills').split(/[,，、]/).map(x=>x.trim()).filter(Boolean)}});if(result.application_id&&fd.get('auto_score')==='on')enqueueScores([result.application_id],model,'简历保存后自动评分');await navigate(`/candidates?id=${result.candidate_id}`);},'保存修改',back?{onCancel:back}:{});}
+ function reviewPortfolio(r,back){openDialog('查看 / 关联作品集',`<div class="review-file"><b>${e(r.original_name)}</b><a href="/api/resumes/${r.id}/download" class="btn small secondary" download>下载原件</a></div><div class="form-grid"><label class="field full"><span>关联现有候选人</span><select required name="candidate_id">${opt('','选择候选人',r.candidate_id)}${getData().candidates.map(c=>opt(c.id,c.name+' · #'+c.id,r.candidate_id)).join('')}</select></label>${area('作品集可识别文字 / 人工校正','text',r.portfolio_text,12)}</div><p class="muted-text">没有可识别文字也可以关联，后续评分标记待人工评估。不创建独立候选人，不自动评价画面。</p>`,async fd=>{const result=await api('/api/resumes/'+r.id+'/portfolio','POST',{candidate_id:Number(fd.get('candidate_id')),text:get(fd,'text')});await navigate('/candidates?id='+result.candidate_id);},'保存关联',back?{onCancel:back}:{});}
+ function addPortfolio(cid){openDialog('添加候选人作品集',`<label class="field full"><span>选择 PDF、DOCX、TXT（每份最多 50MB）</span><input type="file" name="files" multiple required accept=".pdf,.docx,.txt"></label><p class="muted-text">仅本地解析并归档到此候选人。需要时在岗位下重新评分。</p>`,async fd=>{const files=fd.getAll('files').filter(f=>f instanceof File&&f.size);if(!files.length)throw Error('请选择作品集');for(const f of files){if(f.size>50*1024*1024)throw Error('作品集超过50MB');const uploaded=await api('/api/resumes','POST',{filename:f.name,base64:await toBase64(f),document_kind:'portfolio',skip_job_match:true});if(uploaded.resume.document_kind!=='portfolio')throw Error('此文件已作为简历归档，需核对原记录');await api('/api/resumes/'+uploaded.resume.id+'/portfolio','POST',{candidate_id:cid});}await refresh();notice('作品集已关联');},'添加作品集');}
+ function consent(kind,details,fn){openDialog(kind,`<p class="confirm-text">${e(details)}</p><div class="consent-warning"><label><input type="checkbox" name="external" required> 我确认本次内容将发送至配置的模型服务，并已获得处理相关资料的授权。</label></div><div class="upload-results" aria-live="polite"></div>`,async(fd,form)=>{if(fd.get('external')!=='on')throw Error('请先确认数据外发');return fn(form);},'确认并调用');}
+ async function score(appIds){
+  const ids=[...new Set(appIds)].filter(n=>{const a=getData().apps.find(x=>x.id===n);return a&&hasJD(a);});
+  if(!ids.length)throw Error('没有可评分的应聘记录；请先补充对应岗位 JD');
+  const status=await api('/api/model/status');if(!status.configured)throw Error('模型尚未配置，请先在 AI 招聘助手设置');
+  if(remembered(status)){document.querySelector('dialog')?.close();return enqueueScores(ids,status);}
+  openDialog('启用 AI 评分',`<p class="confirm-text">评分会向 ${e(status.baseURL)}（${e(status.model)}）发送所选应聘记录的岗位 JD、评分规则、简历及作品集文字。不会自动修改招聘状态。</p><div class="consent-warning"><label><input type="checkbox" name="external" required> 我确认已获得处理相关资料的授权。</label><label><input type="checkbox" name="remember" checked> 记住本模型的评分授权，下次直接评分（可在 AI 招聘助手撤销）。</label></div>`,async fd=>{if(fd.get('external')!=='on')throw Error('请确认授权');if(fd.get('remember')==='on')localStorage.setItem(consentKeyFor(status),'yes');enqueueScores(ids,status);},'开始评分');
+ }
+ async function evaluation(appId){const result=await api(`/api/applications/${appId}/evaluations`);const row=result.current||result.history[0];openDialog('匹配度评估详情',row?`<div class="review-file"><span class="score-pill ${result.current?'high-score':''}">${row.total_score==null?(row.verification.some(x=>x.startsWith('资料解析异常：'))?'资料解析异常':row.verification.some(x=>x.startsWith('证据不足：'))?'证据不足 · 待核实':'作品集待评估'):row.total_score+' 分'}</span><span class="muted-text">${result.current?'当前有效评估':'历史评估 · 输入已变更，请重新评分'} · ${e(row.model||'')}</span></div>${row.score_metrics?.attempts>0?'<p class="score-current">模型耗时 '+(row.score_metrics.model_ms/1000).toFixed(1)+' 秒 · 请求 '+row.score_metrics.attempts+' · 重试 '+row.score_metrics.retries+' · Token '+(row.score_metrics.total_tokens==null?'未返回':row.score_metrics.total_tokens.toLocaleString('zh-CN')+(row.score_metrics.usage_calls<row.score_metrics.attempts?'（部分统计）':''))+'</p>':''}<div class="evaluation-rules">${row.dimensions.map(d=>`<article><div><b>${e(d.name)}</b><strong>${d.score===null?'待评估':d.score} / ${d.weight}</strong></div><p>${e(d.reason)}</p>${d.evidence.map(q=>`<blockquote>${e(q)}</blockquote>`).join('')}</article>`).join('')}</div>${row.total_score==null&&row.dimensions.some(d=>d.weight>0&&d.score!=null)?'<p class="muted-text">已核实分项：'+row.dimensions.reduce((n,d)=>n+(d.score??0),0)+' / '+row.dimensions.filter(d=>d.score!=null).reduce((n,d)=>n+d.weight,0)+' 分（仅已评估维度，不作为综合分排名）</p>':''}<h3>匹配理由</h3><p class="eval-text">${e(row.reasoning)}</p><h3>风险</h3><ul>${row.risks.map(x=>`<li>${e(x)}</li>`).join('')||'<li>无明确风险</li>'}</ul><h3>待核实项</h3><ul>${row.verification.map(x=>`<li>${e(x)}</li>`).join('')||'<li>无</li>'}</ul><p class="muted-text">共 ${result.history.length} 个历史评估版本，AI 评分仅供人工审核，不代表录用决定。</p><div class="row-actions">${btn('重新评分','score',appId)}</div>`:'<p>暂无有效评估</p>',null);}
+ async function aiJD(jobId){const status=await api('/api/model/status');if(!status.configured)throw Error('模型尚未配置，请先在 AI 招聘助手设置');const job=await api(`/api/jobs/${jobId}`);consent('生成 / 优化岗位 JD',`将岗位名称、部门、地点、薪资、现有 JD 与规则发送至 ${status.baseURL}（${status.model}），结果先预览，由你编辑并确认保存。`,async()=>{const draft=await api(`/api/jobs/${jobId}/ai-jd`,'POST',{confirm_external:true});const current=await api(`/api/jobs/${jobId}`);if(current.criteria_version!==draft.jd_version)throw Error('岗位在生成期间已被修改，请重试');jobForm({...job,jd:draft.jd,criteria:draft.criteria},true);return false;});}
+ async function settings(){const status=await api('/api/model/status');openDialog('OpenAI 兼容模型设置',`<div class="form-grid">${field('API Base URL（含 /v1，如供应商要求）','baseURL',status.baseURL||'')}${field('模型名称','model',status.model||'')}<label class="field full"><span>API Key ${status.hasKey?' · 已保存（留空保留）':''}</span><input type="password" name="apiKey" autocomplete="new-password" placeholder="${status.hasKey?'已保存，不显示明文；无需再次输入':'请输入 API Key'}"></label></div><p class="muted-text">密钥仅保存在本机 data/model.env，不会回显。DeepSeek 官方 URL 使用 https://api.deepseek.com，模型名称使用 deepseek-flash。测试仅发送虚构测试内容，不发送候选人资料。</p>`,async(fd,form)=>{const saved=await api('/api/model/settings','POST',{baseURL:get(fd,'baseURL'),model:get(fd,'model'),apiKey:get(fd,'apiKey')});form.elements.apiKey.value='';form.elements.apiKey.placeholder='已保存，不显示明文';form.elements.model.value=saved.model;await refresh();try{await api('/api/model/test','POST',{});await refresh();openDialog('模型连接测试成功','<p>配置已保存，模型已成功返回简单的结构化 JSON。此测试仅验证基本连接和输出格式，不代表实际简历评分一定成功；评分请求有独立的 150 秒响应时限。</p>',null);return false;}catch(err){throw Error('配置已保存；连接测试失败：'+err.message);}},'保存并测试');}
+ function threshold(){openDialog('高分推荐阈值',`<label class="field"><span>分数阈值（0–100）</span><input type="number" name="threshold" min="0" max="100" step="1" value="${getData().threshold}" required></label><p class="muted-text">达到阈值会标记高分；高分记录可直接生成面试提纲。</p>`,async fd=>{await api('/api/settings/scoring','POST',{threshold:Number(fd.get('threshold'))});await refresh();});}
+ async function action(act,n,back){const id=Number(n);switch(act){case 'view-candidate':await navigate('/candidates?id='+id);document.querySelector('dialog')?.close();return;case 'add-portfolio':return addPortfolio(id);case 'folder':return folder();case 'view-job':await navigate('/jobs?id='+id);document.querySelector('dialog')?.close();return;case 'upload':return upload();case 'queue':return queue(id||undefined);case 'review':return review(id,back);case 'retry':await api(`/api/resumes/${id}/retry`,'POST',{});return review(id,back);case 'revoke-scoring':{const model=await api('/api/model/status');localStorage.removeItem(consentKeyFor(model));await refresh();notice('已取消评分记忆授权');return;}case 'model':return settings();case 'threshold':return threshold();case 'score':return score([id]);case 'batch':return score(batchIds);case 'evaluation':return evaluation(id);case 'ai-jd':return aiJD(id);}}
+ document.addEventListener('click',ev=>{const target=ev.target.closest('[data-p3]');if(!target)return;const parent=target.closest('[data-queue-candidate]');const back=parent?()=>queue(Number(parent.dataset.queueCandidate)||undefined):undefined;const retry=target.dataset.p3==='retry';if(retry){if(target.disabled)return;target.disabled=true;target.textContent='本地 OCR 识别中…';notice('正在重新识别文件，扫描版 PDF 可能需要一至三分钟。',{busy:true});}action(target.dataset.p3,target.dataset.id,back).then(()=>{if(retry)notice('识别已结束，请查看结果。');}).catch(err=>openDialog('操作未完成',`<p>${e(err.message)}</p>`,null)).finally(()=>{if(retry&&target.isConnected){target.disabled=false;target.textContent='重新识别';}});});
+ return {importButtons,scoreTag,scoreActions,modelPanel,settingsButton,batchButton,btn,enqueueScores,enqueueJobScores,
+  syncScoreTasks:serverScores.sync};
+}
+
+

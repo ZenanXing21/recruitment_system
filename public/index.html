@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#286b4a" />
+  <title>招聘工作台</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="module" src="/app.js"></script>
+</head>
+<body><div id="app"><div class="initial-loading">正在加载招聘工作台…</div></div>
+<button id="assistant-launcher" class="assistant-launcher" type="button" aria-controls="assistant-rail" aria-expanded="false" aria-label="打开 AI 招聘助手" title="AI 招聘助手" hidden>
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 2.7 7.3L22 12l-7.3 2.7L12 22l-2.7-7.3L2 12l7.3-2.7L12 2Z"/></svg>
+  <span>AI 助手</span>
+</button>
+<aside id="assistant-rail" class="assistant-rail" aria-label="AI 招聘助手" hidden>
+  <header class="assistant-rail-head">
+    <div><strong>✧ AI 招聘助手</strong><small>本地数据 · 人工确认写入</small></div>
+    <button type="button" class="btn secondary" data-assistant-settings aria-controls="assistant-rail-model" aria-expanded="false">模型设置</button>
+    <button type="button" class="assistant-rail-close" data-assistant-close aria-label="收起助手" title="收起助手">×</button>
+  </header>
+  <div id="assistant-rail-model" class="assistant-rail-model" hidden></div>
+  <div id="assistant-host" class="assistant-rail-host"></div>
+</aside>
+</body>
+</html>
