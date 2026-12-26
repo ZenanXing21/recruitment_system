@@ -13,8 +13,8 @@ test('schema migration, constraints and shutdown/restart persistence',async()=>{
   const path=join(directory,'test.sqlite');
   try {
     const db=openDatabase(path);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version,10);
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table'").get().n,22);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,11);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table'").get().n,23);
     db.prepare('INSERT INTO settings VALUES (?,?)').run('test-only','fictional-demo');
     db.prepare('INSERT INTO jobs (title) VALUES (?)').run('虚构测试岗位');
     db.prepare('INSERT INTO candidates (name) VALUES (?)').run('虚构测试人员');
@@ -38,7 +38,7 @@ test('HTTP routes, API, security and empty database',async()=>{
       const response=await fetch(base+path);assert.equal(response.status,200);assert.match(await response.text(),/招聘工作台/);
     }
     for(const path of ['/app.js','/assistant-dock.js','/styles.css','/favicon.svg'])assert.equal((await fetch(base+path)).status,200);
-    assert.deepEqual(await (await fetch(base+'/api/health')).json(),{status:'ok',database:'ready',schemaVersion:10,build:'0.10-enterprise-2'});
+    assert.deepEqual(await (await fetch(base+'/api/health')).json(),{status:'ok',database:'ready',schemaVersion:11,build:'0.10-enterprise-2'});
     const summary=await (await fetch(base+'/api/overview')).json();assert.equal(summary.openJobs,0);assert.equal(summary.candidates,0);assert.equal(summary.screening,0);
     assert.equal((await (await fetch(base+'/api/model/status')).json()).available,false);
     assert.equal((await fetch(base+'/missing')).status,404);

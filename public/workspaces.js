@@ -6,6 +6,7 @@ export function accountMenu(session) {
   if (!session?.loginAvailable || !session.user) return '';
   return `<div class="account-menu">
     <span>${escape(session.user.name)} <small>${session.user.role === 'hr' ? 'HR' : '业务面试官'}</small></span>
+    ${session.user.role==='hr'?'<button class="btn secondary" type="button" data-members>人员管理</button>':''}
     <button class="btn secondary" type="button" data-logout>退出本系统</button>
     <span class="account-error" role="alert"></span>
   </div>`;

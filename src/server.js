@@ -13,6 +13,7 @@ import { createPhase5 } from './phase5.js';
 import { createFolderImport } from './folder-import.js';
 
 import {principal,interviewers,restrictedInterview} from './access.js';
+import {roster, importRoster, assignRole, syncDirectory} from './pxb-roster.js';
 import {createPxbAuth,readPxbConfig} from './pxb-auth.js';
 import {storagePaths} from './storage-paths.js';
 import {createScoreTasks} from './score-tasks.js';
@@ -24,6 +25,7 @@ function json(res, status, data) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
   res.end(JSON.stringify(data));
 }
+assets.set('/members.js','text/javascript; charset=utf-8');
 assets.set('/workspaces.js','text/javascript; charset=utf-8');
 assets.set('/server-score-task.js','text/javascript; charset=utf-8');
 async function jsonBody(req,limit=512*1024){
@@ -48,6 +50,7 @@ export function createApp({databasePath,uploadDir,dataRoot,modelOptions={},folde
     modelOptions={env:{},fetcher:modelOptions.fetcher};
   }
   const db = openDatabase(databasePath,owner);
+  let syncing=false;
   const auth=pxb?createPxbAuth(db,owner,pxb):null;
   const scope={mode,owner,authenticate:auth?req=>{
     const user=auth.session(req);
@@ -82,14 +85,29 @@ export function createApp({databasePath,uploadDir,dataRoot,modelOptions={},folde
         if(!auth)return json(res,503,{error:'培训宝登录尚未配置'});
         return auth.logout(req,res);
       }
+      if(auth && pathname==='/api/my-applications' && req.method==='GET'){
+        const identity=auth.session(req);
+        if(!identity || identity.role)return json(res,identity?403:401,{error:'仅面试者可查看自己的安排'});
+        const rows=db.prepare(`
+          SELECT j.title,a.status,i.round,i.scheduled_at,i.method,i.status AS interview_status
+          FROM pxb_candidates pc JOIN applications a ON a.candidate_id=pc.candidate_id
+          JOIN jobs j ON j.id=a.job_id LEFT JOIN interviews i ON i.application_id=a.id
+          WHERE pc.user_id=? AND a.archived_at IS NULL ORDER BY a.id DESC,i.scheduled_at DESC
+        `).all(identity.id);
+        return json(res,200,rows);
+      }
       if(pathname==='/api/session'&&req.method==='GET'){
+        const identity=auth?.session(req);
+        if(identity && !identity.role) {
+          return json(res,200,{mode,loginAvailable:true,user:{id:identity.id,name:identity.name,role:'candidate'}});
+        }
         let user;
         try{user=await principal(db,req,scope);}
         catch(error){if(![401,403].includes(error.status))throw error;}
         return json(res,200,{mode,loginAvailable:!!auth,mock:pxb?.mock??false,
           user:user?{id:user.id,name:user.name,role:user.role}:null});
       }
-      const business=/^\/api\/(interviewers|jobs|candidates|applications|resumes|model|settings|interviews|feedback|assistant|score-tasks)(\/|$)/.test(pathname);
+      const business=/^\/api\/(members|interviewers|jobs|candidates|applications|resumes|model|settings|interviews|feedback|assistant|score-tasks)(\/|$)/.test(pathname);
       if(pathname.startsWith('/api/')&&pathname!=='/api/health'&&!business){
         const user=await principal(db,req,scope);
         if(user.role!=='hr')return json(res,403,{error:'没有访问权限'});
@@ -107,7 +125,7 @@ export function createApp({databasePath,uploadDir,dataRoot,modelOptions={},folde
           activeUploads++;
           releaseUpload=true;
         }
-        const input=['POST','PATCH'].includes(req.method)?await jsonBody(req,pathname==='/api/resumes'?70*1024*1024:512*1024):{};
+        const input=['POST','PATCH'].includes(req.method)?await jsonBody(req,pathname==='/api/resumes'?70*1024*1024:pathname==='/api/members/import'?8*1024*1024:512*1024):{};
         if(!input||typeof input!=='object'||Array.isArray(input))return json(res,400,{error:'请提供 JSON 对象'});
         const user=req.method==='GET'?initial:await principal(db,req,scope);
         if(user.id!==initial.id)return json(res,403,{error:'身份已改变'});
@@ -116,6 +134,16 @@ export function createApp({databasePath,uploadDir,dataRoot,modelOptions={},folde
           return json(res,status,data);
         }
         if(user.role!=='hr'||(mode!=='personal'&&pathname.startsWith('/api/resumes/folder/')))return json(res,403,{error:'没有访问权限'});
+        if(auth && pathname==='/api/members' && req.method==='GET')return json(res,200,{...roster(db,pxb),self:user.id});
+        if(auth && pathname==='/api/members/sync' && req.method==='POST'){
+          if(syncing)return json(res,409,{error:'已有同步任务运行中'});
+          syncing=true;
+          try{return json(res,200,await syncDirectory(db,pxb,()=>principal(db,req,scope)));}
+          finally{syncing=false;}
+        }
+        if(auth && pathname==='/api/members/import' && req.method==='POST')return json(res,200,importRoster(db,pxb,user,input));
+        if(auth && pathname==='/api/members/role' && req.method==='POST')return json(res,200,assignRole(db,pxb,user,input));
+        if(auth && pathname==='/api/members/interviewer' && req.method==='POST')return json(res,200,assignRole(db,pxb,user,{...input,role:'interviewer'}));
         if(pathname==='/api/score-tasks'&&scores){
           if(req.method==='GET')return json(res,200,scores.list(user.id));
           if(req.method==='POST')return json(res,202,scores.enqueue(user.id,input));

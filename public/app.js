@@ -1,6 +1,7 @@
 import {createBusiness} from './business.js';
 import {createAssistant} from './phase5-ui.js';
 import {createAssistantDock} from './assistant-dock.js';
+import {openMembers} from './members.js';
 import {accountMenu,loginView,interviewerView} from './workspaces.js';
 const root=document.querySelector('#app');
 const icons={home:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',jobs:'<rect x="3" y="7" width="18" height="14" rx="2"/><path d="M8 7V4h8v3M3 13h18M10 13v2h4v-2"/>',people:'<circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M17 5a3 3 0 0 1 0 6m1 3a5 5 0 0 1 3 4v3"/>',pipeline:'<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="11" rx="1"/><rect x="17" y="4" width="4" height="8" rx="1"/>',calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M8 15h3m2 0h3"/>',spark:'<path d="m12 2 2.7 7.3L22 12l-7.3 2.7L12 22l-2.7-7.3L2 12l7.3-2.7L12 2Z"/>',arrow:'<path d="M5 12h14m-6-6 6 6-6 6"/>',back:'<path d="M19 12H5m6-6-6 6 6 6"/>',check:'<path d="m5 12 4 4L19 6"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',doc:'<path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/>',refresh:'<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>',inbox:'<path d="M4 4h16l2 11v5H2v-5L4 4Z M2 15h6l2 3h4l2-3h6"/>',alert:'<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>',chevron:'<path d="m9 18 6-6-6-6"/>'};
@@ -46,6 +47,23 @@ async function load(){
       showLogin();
       return;
     }
+    if(session.user.role==='candidate'){
+      hideAssistant();
+      history.replaceState({},'','/');
+      const rows=await request('/api/my-applications');
+      if(seq!==sequence)return;
+      const labels={scheduled:'已安排',cancelled:'已取消',completed:'已完成'};
+      root.innerHTML=`<main class="candidate-home"><header class="account-menu">
+        <strong>面试者 · ${escapeHTML(session.user.name)}</strong>
+        <button class="btn secondary" data-logout>退出本系统</button><span class="account-error"></span>
+      </header><h1>我的应聘与面试</h1>
+      ${rows.map(r=>`<article class="panel"><h2>${escapeHTML(r.title)}</h2><p>应聘进度 · ${escapeHTML(r.status)}</p>
+        ${r.round?`<p>第 ${Number(r.round)} 轮 · ${escapeHTML(labels[r.interview_status]||'待确认')} · ${escapeHTML(r.method||'方式待定')}</p>
+        <strong>${escapeHTML(new Date(r.scheduled_at).toLocaleString('zh-CN'))}</strong>`:'<p>暂未安排面试</p>'}</article>`).join('')||
+        '<section class="panel"><h2>暂无应聘记录</h2><p>你的候选人档案已建立。HR 添加应聘记录后，岗位进度和面试安排会显示在这里。</p></section>'}
+      </main>`;
+      return;
+    }
     if(session.user.role==='interviewer'){
       await loadInterviewer(seq);
       return;
@@ -60,7 +78,7 @@ async function load(){
     if(biz)business.set(biz);state={loading:false,overview,health,model,error:null};
   }catch(error){
     if(seq!==sequence)return;
-    if(!session?.user||[401,403].includes(error.status)){showLogin(error.message);return;}
+    if(!session?.user||session.user.role==='candidate'||[401,403].includes(error.status)){showLogin(error.message);return;}
     state={loading:false,overview:null,health:null,model:null,error:error.message};
   }
   render();
@@ -107,12 +125,13 @@ const business=createBusiness({panel,empty,icon,navigate,refresh:load,canReadLoc
 const dock=createAssistantDock({assistant,modelPanel:business.modelPanel,navigate});
 root.addEventListener('click',event=>{const anchor=event.target.closest('a[data-nav]');if(!anchor||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button!==0)return;event.preventDefault();navigate(anchor.getAttribute('href'));});
 root.addEventListener('click',async event=>{
+  if(event.target.closest('[data-members]'))return openMembers(request);
   const button=event.target.closest('[data-logout]');
   if(!button)return;
   button.disabled=true;
   try{await request('/auth/logout',{method:'POST'});location.replace('/login');}
   catch(error){
-    button.closest('.account-menu').querySelector('.account-error').textContent=error.message;
+    button.closest('.account-menu,.login-panel').querySelector('.account-error').textContent=error.message;
     button.disabled=false;
   }
 });

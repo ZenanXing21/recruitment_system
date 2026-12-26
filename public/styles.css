@@ -212,3 +212,24 @@ body:has(.score-task):not(:has(.import-task)) .operation-notice{bottom:190px}
 .interviewer-form .row-actions{grid-column:1/-1;flex-wrap:wrap}
 #review-status{color:#286b4a;font-weight:650;margin-bottom:10px}
 @media(max-width:720px){.interviewer-grid{grid-template-columns:1fr}.interviewer-detail{padding:15px}.login-panel{padding:24px}}
+
+.roster-dialog{width:min(760px,95vw);max-height:90vh;border:1px solid #d4e5da;border-radius:16px;padding:24px;color:inherit}
+.roster-dialog::backdrop{background:#10271e59}
+.roster-dialog header,.roster-dialog footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.roster-dialog details{background:#edf5ef;padding:14px;border-radius:8px;margin:12px 0}
+.roster-dialog summary{cursor:pointer;color:#246349;font-weight:600}
+.roster-dialog textarea,.roster-dialog input{width:100%;margin:10px 0;padding:10px;border:1px solid #c7dcd2;border-radius:8px}
+.roster-dialog .roster-list{max-height:45vh;overflow:auto;margin-bottom:14px}
+.roster-dialog table{width:100%;min-width:480px}
+.roster-dialog td,.roster-dialog th{text-align:left;padding:10px;overflow-wrap:anywhere}
+.roster-dialog th{position:sticky;top:0;background:#f4f8f6}
+
+.roster-dialog{width:min(940px,95vw)}
+.roster-dialog .directory-action,.candidate-home header{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:16px 0}
+.roster-dialog .directory-action span{color:#536e65;font-size:14px}
+.roster-dialog td button{margin:3px}
+.candidate-home{width:min(760px,94vw);margin:36px auto}
+.candidate-home header{justify-content:space-between}
+.candidate-home .panel{margin-top:16px;padding:24px}
+.candidate-home h1{font-size:26px}
+.candidate-home h2{font-size:19px}

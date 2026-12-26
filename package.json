@@ -13,6 +13,7 @@
     "test:stage9": "node --test tests/stage9.test.js"
   },
   "dependencies": {
+    "csv-parse": "^7.0.3",
     "oauth4webapi": "3.8.9"
   },
   "devDependencies": {

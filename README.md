@@ -73,7 +73,7 @@ npm start、start.cmd 和 restart-local.cmd 显式开启个人模式，仅限受
 
 1. 在项目目录运行 `npm run demo:sso`，打开 [模拟工作台](http://127.0.0.1:18768/)。
 2. 点击「培训宝登录 · SSO 单点登录」，选择「模拟面试官」。打开已分配的面试，查看 JD 和提纲并提交反馈。
-3. 点击「退出本系统」，再以「模拟 HR」登录。从「面试管理」打开该面试的详情，核对刚才的反馈。「模拟待授权员工」应停在登录页。
+3. 点击「退出本系统」，再以「模拟 HR」登录。从「面试管理」打开该面试的详情，核对刚才的反馈。「模拟待授权员工」登录后直接进入「我的应聘与面试」，只能查看自己的记录。
 
 模拟服务使用独立的回环端口和内存数据库，均为虚构账号与资料。终端 Ctrl+C 停止，重启将恢复演示初始数据。
 
@@ -81,5 +81,23 @@ npm start、start.cmd 和 restart-local.cmd 显式开启个人模式，仅限受
 
 - 与 Lawrence 确认 A1 的数值 `pxb_root_company_id`、形态 A 客户端及测试账号。确定测试 HTTPS 地址后提交完整的 `/auth/callback` 回调 URL 登记。参见 [培训宝接入指南](https://www.workbuddy.link/p/xTbM0sc3kZzcluJmeOuI46?source=2)。
 - 由运维在服务端环境设置 `PXB_CLIENT_ID`、`PXB_CLIENT_SECRET`、`PXB_REDIRECT_URI` 和 `PXB_COMPANY_ID`，再以 `node src/server.js` 运行多人模式。启动前按备份章节保留一致性备份。HTTPS 入口需保留登记地址的 Host，应用按配置的 Origin 校验写请求，忽略转发头。日志应避开回调查询参数及令牌。
-- 员工首次通过培训宝验证后仅建立身份记录。运维运行 `node src/pxb-members.js list`，按授权名册核对企业 ID、学员 ID 与稳定 `sub`。使用 `node src/pxb-members.js grant <sub> hr` 或 `node src/pxb-members.js grant <sub> interviewer` 授权，员工再次登录即可进入工作台。
+- 更新后运行 `npm ci --omit=dev` 安装依赖。正式环境使用根企业 ID `1861`，未指定 `PXB_COMPANY_ID` 时默认使用该值。使用配置文件启动时运行 `node --env-file=.env.oidc src/server.js`。
+- HR 在「人员管理」→「导入培训宝名单」上传 UTF-8 CSV 或粘贴 Excel 表格，首行使用 `学员ID,姓名,根企业ID`。学员 ID 请按文本保存。根企业 ID 可省略，提供时须与配置一致。每批最多 5 万行，请求上限 8 MB。重复导入会更新姓名，保留已有权限及未列出的成员。名单需手动更新。
+- 同企业员工可直接使用培训宝登录。首次登录按根企业 ID 和学员 ID 匹配名单，未导入者自动登记。普通成员直接进入面试者页面。首次以面试者登录时建立专属候选人档案，已有同名档案不会自动关联。HR 应在新建档案上添加应聘记录。面试者仅能查看自己未归档的岗位进度和面试安排。
+- HR 可在「人员管理」向已登录验证的其他成员授权面试官或 HR，也可撤销角色。角色互斥，撤销后重新登录即为面试者。切换权限会让原登录失效。
+- 升级前停止服务并备份数据。首次启动会把数据库从 10 升到 11。旧版不能直接读取新版数据库，回退时要配套恢复升级前的备份，另行保留升级后的新增数据。
+
+### 对接企业通讯录（可选）
+
+在服务端配置 `PXB_DIRECTORY_URL` 和独立的 `PXB_DIRECTORY_TOKEN` 后重启。HR 在「人员管理」点击「同步培训宝全员」。未配置时保留 CSV 导入和首次登录登记。请勿使用 OIDC 客户端密钥作为通讯录令牌。
+
+以下是本项目约定的适配接口，尚未与培训宝正式接口联调。由受信任的 HTTPS 服务接收 GET 请求，使用 Bearer 令牌和查询参数 `pxb_root_company_id=1861&page=1&page_size=200`，页码从 1 开始。每页按稳定顺序返回全量总人数和当前页成员，例如
+
+```json
+{"total":1,"items":[{"pxb_student_id":"100001","name":"示例员工","pxb_root_company_id":"1861"}]}
+```
+
+最多 250 页、5 万人，超时 60 秒。按学员 ID 新增或更新姓名，未返回的员工保持原状。跨企业、重复学员、总数变化或请求失败均取消整批写入。同步只更新名册，不自动建立应聘记录或授予管理权限。
+
+- 命令行仅列出已验证身份。运维运行 `node src/pxb-members.js list`，按授权名册核对企业 ID、学员 ID 与稳定 `sub`。使用 `node src/pxb-members.js grant <sub> hr` 或 `node src/pxb-members.js grant <sub> interviewer` 授权，员工再次登录即可进入工作台。
 - `node src/pxb-members.js disable <sub>` 停用账号并撤销会话，`node src/pxb-members.js revoke <sub>` 只撤销当前会话。授权变更同样撤销现有会话。会话有效期 8 小时，退出只作废本应用会话。离职同步策略由公司在试点前确认，目前使用运维停用。

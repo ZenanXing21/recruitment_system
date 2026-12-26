@@ -34,7 +34,11 @@ export function readPxbConfig(env = process.env) {
   const {PXB_CLIENT_ID:clientId, PXB_CLIENT_SECRET:clientSecret,
     PXB_REDIRECT_URI:redirectUri, PXB_COMPANY_ID:companyId} = env;
   if (![clientId, clientSecret, redirectUri, companyId].some(Boolean)) return null;
-  return pxbConfig({clientId, clientSecret, redirectUri, companyId});
+  const config=pxbConfig({clientId, clientSecret, redirectUri, companyId:companyId ?? '1861'});
+  if(env.PXB_DIRECTORY_URL && env.PXB_DIRECTORY_TOKEN){
+    config.directory={url:env.PXB_DIRECTORY_URL,token:env.PXB_DIRECTORY_TOKEN};
+  }
+  return config;
 }
 
 export function pxbConfig({clientId, clientSecret, redirectUri, companyId, mockIssuer}) {
@@ -59,6 +63,14 @@ export function auditIdentity(db, userId, action) {
   db.prepare('INSERT INTO identity_audit(user_id,action) VALUES (?,?)').run(userId, action);
 }
 
+export function createAccount(db, companyId, student, name) {
+  const userId = Number(db.prepare(`
+    INSERT INTO users(id,name) SELECT MAX(COALESCE(MAX(id),0),0)+1,? FROM users
+  `).run(name).lastInsertRowid);
+  db.prepare('INSERT INTO pxb_accounts VALUES (?,?,?)').run(userId, companyId, student);
+  return userId;
+}
+
 function registerIdentity(db, owner, config, info, claims) {
   const student = companyKey(info.pxb_student_id);
   if (!safeSubject(info.sub) || !student || companyKey(info.pxb_root_company_id) !== config.companyId ||
@@ -81,22 +93,35 @@ function registerIdentity(db, owner, config, info, claims) {
     userId = identity.user_id;
     if (name) db.prepare('UPDATE users SET name=? WHERE id=? AND enabled').run(name, userId);
   } else {
-    if (db.prepare('SELECT 1 FROM pxb_accounts WHERE company_id=? AND student_id=?').get(config.companyId, student)) {
-      throw denied(403, '此账号无法访问本企业工作台');
+    const imported = db.prepare('SELECT user_id FROM pxb_accounts WHERE company_id=? AND student_id=?')
+      .get(config.companyId, student);
+    if (imported) {
+      // Only a roster entry that has never had an identity or a role can be claimed.
+      if (db.prepare('SELECT 1 FROM external_identities WHERE user_id=?').get(imported.user_id) ||
+          db.prepare('SELECT 1 FROM memberships WHERE user_id=?').get(imported.user_id)) {
+        throw denied(403, '此学员已有其他身份');
+      }
+      userId = imported.user_id;
+      if (name) db.prepare('UPDATE users SET name=? WHERE id=? AND enabled').run(name, userId);
+    } else {
+      userId = createAccount(db, config.companyId, student, name || '培训宝员工');
     }
-    userId = Number(db.prepare(`
-      INSERT INTO users(id,name) SELECT MAX(COALESCE(MAX(id),0),0)+1,? FROM users
-    `).run(name || '培训宝员工').lastInsertRowid);
     db.prepare('INSERT INTO external_identities VALUES (?,?,?,?)').run(provider, issuer, info.sub, userId);
-    db.prepare('INSERT INTO pxb_accounts VALUES (?,?,?)').run(userId, config.companyId, student);
     auditIdentity(db, userId, 'registered');
   }
   if (!claims) auditIdentity(db, userId, 'userinfo_only');
   const allowed = db.prepare(`
-    SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id
-    JOIN organizations o ON o.id=m.organization_id
-    WHERE m.user_id=? AND o.id=? AND m.enabled AND u.enabled AND o.enabled`).get(userId, owner);
-  return allowed ? userId : null;
+    SELECT CASE WHEN m.enabled THEN m.role END AS role FROM users u LEFT JOIN memberships m ON m.user_id=u.id
+    JOIN organizations o ON o.id=?
+    WHERE u.id=? AND u.enabled AND o.enabled
+      AND (m.user_id IS NULL OR m.organization_id=o.id)`).get(owner, userId);
+  if (!allowed) return null;
+  if (!allowed.role && !db.prepare('SELECT 1 FROM pxb_candidates WHERE user_id=?').get(userId)) {
+    // Never match an existing applicant by display name.
+    const row=db.prepare('INSERT INTO candidates(name) SELECT name FROM users WHERE id=?').run(userId);
+    db.prepare('INSERT INTO pxb_candidates VALUES (?,?)').run(userId,row.lastInsertRowid);
+  }
+  return {userId, candidate:!allowed.role};
 }
 
 const workspaces = new Set(['/', '/jobs', '/candidates', '/pipeline', '/interviews', '/my-interviews']);
@@ -157,13 +182,14 @@ export function createPxbAuth(db, owner, config) {
     const value = token(req, sessionCookie);
     if (!value) return null;
     return db.prepare(`
-      SELECT u.id,u.name,m.role,m.organization_id FROM login_sessions s
+      SELECT u.id,u.name,CASE WHEN m.enabled THEN m.role END AS role,
+        CASE WHEN m.enabled THEN m.organization_id END AS organization_id FROM login_sessions s
       JOIN pxb_accounts p ON p.user_id=s.user_id JOIN users u ON u.id=p.user_id
-      JOIN memberships m ON m.user_id=u.id JOIN organizations o ON o.id=m.organization_id
-      WHERE s.token_hash=? AND s.expires_at>? AND p.company_id=? AND o.id=?
-        AND m.enabled AND o.enabled AND u.enabled
+      LEFT JOIN memberships m ON m.user_id=u.id JOIN organizations o ON o.id=?
+      WHERE s.token_hash=? AND s.expires_at>? AND p.company_id=?
+        AND (m.user_id IS NULL OR m.organization_id=o.id) AND o.enabled AND u.enabled
         AND EXISTS(SELECT 1 FROM external_identities e WHERE e.user_id=u.id AND e.provider=? AND e.issuer=?)
-    `).get(digest(value), clock(), config.companyId, owner, provider, trimSlash(issuer)) ?? null;
+    `).get(owner, digest(value), clock(), config.companyId, provider, trimSlash(issuer)) ?? null;
   }
   function checkWrite(req) {
     if (req.headers.origin !== config.origin || req.headers['sec-fetch-site'] === 'cross-site') {
@@ -223,18 +249,19 @@ export function createPxbAuth(db, owner, config) {
       }
       const info = await oidc.processUserInfoResponse(as, client, claims?.sub ?? oidc.skipSubjectCheck, userInfo);
       const value = opaque();
-      const userId = transaction(db, () => {
-        const userId = registerIdentity(db, owner, config, info, claims);
-        if (!userId) return null;
+      const identity = transaction(db, () => {
+        const identity = registerIdentity(db, owner, config, info, claims);
+        if (!identity) return null;
+        const {userId, candidate} = identity;
         const old = token(req, sessionCookie);
         if (old) db.prepare('DELETE FROM login_sessions WHERE token_hash=?').run(digest(old));
         db.prepare('DELETE FROM login_sessions WHERE expires_at<=?').run(clock());
         db.prepare('INSERT INTO login_sessions VALUES (?,?,?)').run(digest(value), userId, clock() + sessionAge);
-        auditIdentity(db, userId, 'login');
-        return userId;
+        auditIdentity(db, userId, candidate ? 'candidate_login' : 'login');
+        return identity;
       });
-      if (!userId) return redirect(res, '/login?error=access', [cleared]);
-      redirect(res, attempt.path, [cleared, cookie(sessionCookie, value, sessionAge)]);
+      if (!identity) return redirect(res, '/login?error=access', [cleared]);
+      redirect(res, identity.candidate ? '/' : attempt.path, [cleared, cookie(sessionCookie, value, sessionAge)]);
     } catch (error) {
       // Never log provider responses, callback parameters, or tokens.
       redirect(res, error.status === 403 ? '/login?error=access' : '/login?error=failed', [cleared]);

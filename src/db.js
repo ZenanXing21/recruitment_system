@@ -113,7 +113,11 @@ const migrations = [
    CREATE INDEX score_tasks_state ON score_tasks(state,id);
    CREATE UNIQUE INDEX active_application_score ON score_tasks(application_id) WHERE state IN ('queued','running');`,
   `ALTER TABLE evaluations ADD COLUMN score_metrics_json TEXT;
-   ALTER TABLE score_tasks ADD COLUMN score_metrics_json TEXT;`
+   ALTER TABLE score_tasks ADD COLUMN score_metrics_json TEXT;`,
+  `CREATE TABLE pxb_candidates (
+    user_id INTEGER PRIMARY KEY REFERENCES pxb_accounts(user_id),
+    candidate_id INTEGER NOT NULL UNIQUE REFERENCES candidates(id) ON DELETE CASCADE
+  );`
 ];
 
 export function transaction(db, write) {
