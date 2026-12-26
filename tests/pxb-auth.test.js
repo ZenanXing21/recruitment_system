@@ -94,8 +94,10 @@ test('PXB code flow: HR assigns, interviewer sees necessary material and edits o
 test('first login registers only the stable A1 identity and local operations grant, revoke and disable',async t=>{
   const {db,provider,login,operator,request}=await setup(t,{seeded:false});
   const first=await login('pending','//example.com');
-  assert.equal(first.res.headers.get('location'),'/login?error=access');
-  assert.equal(first.cookie,undefined);
+  assert.equal(first.res.headers.get('location'),'/');
+  assert.equal((await request('/api/session',first.cookie,200)).user.role,'pending');
+  await request('/api/overview',first.cookie,403);
+  await request('/api/members',first.cookie,403);
   const member=listPxbMembers(db,provider.as)[0];
   assert.equal(member.student_id,'103');
   assert.ok(member.id>0);
@@ -116,7 +118,7 @@ test('first login registers only the stable A1 identity and local operations gra
   assert.equal((await login('pending')).res.headers.get('location'),'/login?error=access');
   assert.equal(listPxbMembers(db,provider.as)[0].user_enabled,0);
   assert.deepEqual(db.prepare('SELECT action FROM identity_audit ORDER BY id').all().map(row=>row.action),
-    ['registered','grant_interviewer','login','revoke','login','disable']);
+    ['registered','pending_login','grant_interviewer','login','revoke','login','disable']);
 });
 
 test('callbacks are browser-bound and one-time, and incorrect state or authorization code fails',async t=>{
@@ -185,6 +187,7 @@ test('real-mode configuration requires HTTPS and emits secure host-only cookies 
   const env={PXB_CLIENT_ID:'test-client',PXB_CLIENT_SECRET:'test-secret',
     PXB_REDIRECT_URI:'https://recruitment.example/auth/callback',PXB_COMPANY_ID:'101'};
   assert.equal(readPxbConfig({}),null);
+  assert.equal(readPxbConfig({...env,PXB_COMPANY_ID:undefined}).companyId,'1861');
   assert.throws(()=>readPxbConfig({...env,PXB_REDIRECT_URI:'http://127.0.0.1/auth/callback'}));
   assert.throws(()=>readPxbConfig({...env,PXB_COMPANY_ID:'A10001'}));
   assert.throws(()=>pxbConfig({clientId:'id',clientSecret:'secret',companyId:'101',
@@ -210,4 +213,42 @@ test('real-mode configuration requires HTTPS and emits secure host-only cookies 
     assert.match(cookie,/^__Host-recruitment_.*; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0; Secure$/);
     assert.doesNotMatch(cookie,/Domain=/i);
   }
+});
+
+test('HR imports a scoped roster, verifies first login, grants and removes interviewer access',async t=>{
+  const {login,request,db}=await setup(t);
+  const hr=(await login('hr')).cookie;
+  const api='/api/members';
+  const upload=(text,status=200)=>request(api+'/import',hr,status,'POST',{company:'101',text});
+  const csv='\ufeff学员ID,姓名,根企业ID\r\n103,"王,明",101\r\n104,停用,101';
+  assert.deepEqual(await upload(csv),{added:1,updated:1,unchanged:0});
+  assert.equal((await upload(csv)).unchanged,2);
+  await upload(csv+'\r\n107,他人,202',400);
+  await upload('姓名\t学员ID\n甲\t108\n乙\t108',400);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM pxb_accounts').get().n,4);
+  const list=async()=> (await request(api,hr,200)).members;
+  const member=(await list()).find(m=>m.student_id==='103');
+  assert.equal(member.verified,0);
+  assert.equal(member.role,null);
+  const assign=(id,action,status=200)=>request(api+'/interviewer',hr,status,'POST',{id,action});
+  await assign(member.id,'grant',403);
+  await assign(1,'remove',403);
+  await assign(4,'grant',403);
+  const first=await login('pending');
+  assert.equal((await request('/api/session',first.cookie,200)).user.id,member.id);
+  await request(api+'/interviewer',first.cookie,403,'POST',{id:member.id,action:'grant'});
+  await assign(member.id,'grant');
+  await request('/api/interviews',first.cookie,401);
+  const second=await login('pending');
+  assert.equal((await request('/api/session',second.cookie,200)).user.role,'interviewer');
+  await request(api,second.cookie,403);
+  await upload('学员ID\t姓名\n103\t新姓名');
+  assert.ok((await request('/api/interviewers',hr,200)).some(m=>m.id===member.id&&m.name==='新姓名'));
+  await assign(member.id,'remove');
+  await request('/api/interviews',second.cookie,401);
+  assert.equal((await list()).find(m=>m.id===member.id).member_enabled,0);
+  const revoked=await login('pending');
+  assert.equal((await request('/api/session',revoked.cookie,200)).user.role,'pending');
+  await request('/api/interviews',revoked.cookie,403);
+  await request('/api/overview',revoked.cookie,403);
 });
