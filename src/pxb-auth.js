@@ -34,7 +34,11 @@ export function readPxbConfig(env = process.env) {
   const {PXB_CLIENT_ID:clientId, PXB_CLIENT_SECRET:clientSecret,
     PXB_REDIRECT_URI:redirectUri, PXB_COMPANY_ID:companyId} = env;
   if (![clientId, clientSecret, redirectUri, companyId].some(Boolean)) return null;
-  return pxbConfig({clientId, clientSecret, redirectUri, companyId:companyId ?? '1861'});
+  const config=pxbConfig({clientId, clientSecret, redirectUri, companyId:companyId ?? '1861'});
+  if(env.PXB_DIRECTORY_URL && env.PXB_DIRECTORY_TOKEN){
+    config.directory={url:env.PXB_DIRECTORY_URL,token:env.PXB_DIRECTORY_TOKEN};
+  }
+  return config;
 }
 
 export function pxbConfig({clientId, clientSecret, redirectUri, companyId, mockIssuer}) {
@@ -111,7 +115,13 @@ function registerIdentity(db, owner, config, info, claims) {
     JOIN organizations o ON o.id=?
     WHERE u.id=? AND u.enabled AND o.enabled
       AND (m.user_id IS NULL OR m.organization_id=o.id)`).get(owner, userId);
-  return allowed ? {userId, pending:!allowed.role} : null;
+  if (!allowed) return null;
+  if (!allowed.role && !db.prepare('SELECT 1 FROM pxb_candidates WHERE user_id=?').get(userId)) {
+    // Never match an existing applicant by display name.
+    const row=db.prepare('INSERT INTO candidates(name) SELECT name FROM users WHERE id=?').run(userId);
+    db.prepare('INSERT INTO pxb_candidates VALUES (?,?)').run(userId,row.lastInsertRowid);
+  }
+  return {userId, candidate:!allowed.role};
 }
 
 const workspaces = new Set(['/', '/jobs', '/candidates', '/pipeline', '/interviews', '/my-interviews']);
@@ -242,16 +252,16 @@ export function createPxbAuth(db, owner, config) {
       const identity = transaction(db, () => {
         const identity = registerIdentity(db, owner, config, info, claims);
         if (!identity) return null;
-        const {userId, pending} = identity;
+        const {userId, candidate} = identity;
         const old = token(req, sessionCookie);
         if (old) db.prepare('DELETE FROM login_sessions WHERE token_hash=?').run(digest(old));
         db.prepare('DELETE FROM login_sessions WHERE expires_at<=?').run(clock());
         db.prepare('INSERT INTO login_sessions VALUES (?,?,?)').run(digest(value), userId, clock() + sessionAge);
-        auditIdentity(db, userId, pending ? 'pending_login' : 'login');
+        auditIdentity(db, userId, candidate ? 'candidate_login' : 'login');
         return identity;
       });
       if (!identity) return redirect(res, '/login?error=access', [cleared]);
-      redirect(res, identity.pending ? '/' : attempt.path, [cleared, cookie(sessionCookie, value, sessionAge)]);
+      redirect(res, identity.candidate ? '/' : attempt.path, [cleared, cookie(sessionCookie, value, sessionAge)]);
     } catch (error) {
       // Never log provider responses, callback parameters, or tokens.
       redirect(res, error.status === 403 ? '/login?error=access' : '/login?error=failed', [cleared]);

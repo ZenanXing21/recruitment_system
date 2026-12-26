@@ -47,13 +47,21 @@ async function load(){
       showLogin();
       return;
     }
-    if(session.user.role==='pending'){
+    if(session.user.role==='candidate'){
       hideAssistant();
-      root.innerHTML=`<main class="login-page"><section class="login-panel panel">
-        <h1>等待 HR 授权</h1><p>${escapeHTML(session.user.name)}，培训宝身份已验证。请联系 HR 开通面试官权限。</p>
-        <a class="btn primary" href="/auth/login">授权后重新登录</a>
+      history.replaceState({},'','/');
+      const rows=await request('/api/my-applications');
+      if(seq!==sequence)return;
+      const labels={scheduled:'已安排',cancelled:'已取消',completed:'已完成'};
+      root.innerHTML=`<main class="candidate-home"><header class="account-menu">
+        <strong>面试者 · ${escapeHTML(session.user.name)}</strong>
         <button class="btn secondary" data-logout>退出本系统</button><span class="account-error"></span>
-      </section></main>`;
+      </header><h1>我的应聘与面试</h1>
+      ${rows.map(r=>`<article class="panel"><h2>${escapeHTML(r.title)}</h2><p>应聘进度 · ${escapeHTML(r.status)}</p>
+        ${r.round?`<p>第 ${Number(r.round)} 轮 · ${escapeHTML(labels[r.interview_status]||'待确认')} · ${escapeHTML(r.method||'方式待定')}</p>
+        <strong>${escapeHTML(new Date(r.scheduled_at).toLocaleString('zh-CN'))}</strong>`:'<p>暂未安排面试</p>'}</article>`).join('')||
+        '<section class="panel"><h2>暂无应聘记录</h2><p>你的候选人档案已建立。HR 添加应聘记录后，岗位进度和面试安排会显示在这里。</p></section>'}
+      </main>`;
       return;
     }
     if(session.user.role==='interviewer'){
@@ -70,7 +78,7 @@ async function load(){
     if(biz)business.set(biz);state={loading:false,overview,health,model,error:null};
   }catch(error){
     if(seq!==sequence)return;
-    if(!session?.user||[401,403].includes(error.status)){showLogin(error.message);return;}
+    if(!session?.user||session.user.role==='candidate'||[401,403].includes(error.status)){showLogin(error.message);return;}
     state={loading:false,overview:null,health:null,model:null,error:error.message};
   }
   render();

@@ -223,3 +223,13 @@ body:has(.score-task):not(:has(.import-task)) .operation-notice{bottom:190px}
 .roster-dialog table{width:100%;min-width:480px}
 .roster-dialog td,.roster-dialog th{text-align:left;padding:10px;overflow-wrap:anywhere}
 .roster-dialog th{position:sticky;top:0;background:#f4f8f6}
+
+.roster-dialog{width:min(940px,95vw)}
+.roster-dialog .directory-action,.candidate-home header{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:16px 0}
+.roster-dialog .directory-action span{color:#536e65;font-size:14px}
+.roster-dialog td button{margin:3px}
+.candidate-home{width:min(760px,94vw);margin:36px auto}
+.candidate-home header{justify-content:space-between}
+.candidate-home .panel{margin-top:16px;padding:24px}
+.candidate-home h1{font-size:26px}
+.candidate-home h2{font-size:19px}

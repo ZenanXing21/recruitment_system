@@ -107,7 +107,7 @@ test('schema 6 rollback and retry preserve legacy interview names without granti
   const dir=mkdtempSync(join(tmpdir(),'legacy-')),path=join(dir,'legacy.db');
   try{
     let db=openDatabase(path);
-    db.exec('ALTER TABLE evaluations DROP COLUMN score_metrics_json; DROP TABLE score_tasks; DROP TABLE identity_audit; DROP TABLE login_sessions; DROP TABLE pxb_accounts;');
+    db.exec('ALTER TABLE evaluations DROP COLUMN score_metrics_json; DROP TABLE score_tasks; DROP TABLE identity_audit; DROP TABLE login_sessions; DROP TABLE pxb_candidates; DROP TABLE pxb_accounts;');
     db.exec(`DROP TRIGGER audit_interviews_INSERT; DROP TRIGGER audit_interviews_UPDATE;
       DROP TRIGGER audit_feedback_INSERT; DROP TRIGGER audit_feedback_UPDATE;
       DROP TABLE operation_log; DROP INDEX assigned_interviews;

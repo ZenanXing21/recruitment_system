@@ -4,6 +4,7 @@ import {request as httpRequest} from 'node:http';
 import test from 'node:test';
 import {pxbConfig,readPxbConfig} from '../src/pxb-auth.js';
 import {configurePxbMember,listPxbMembers} from '../src/pxb-members.js';
+import {syncDirectory} from '../src/pxb-roster.js';
 import {createApp} from '../src/server.js';
 import {pxbFixture} from './pxb-fixture.js';
 
@@ -95,7 +96,7 @@ test('first login registers only the stable A1 identity and local operations gra
   const {db,provider,login,operator,request}=await setup(t,{seeded:false});
   const first=await login('pending','//example.com');
   assert.equal(first.res.headers.get('location'),'/');
-  assert.equal((await request('/api/session',first.cookie,200)).user.role,'pending');
+  assert.equal((await request('/api/session',first.cookie,200)).user.role,'candidate');
   await request('/api/overview',first.cookie,403);
   await request('/api/members',first.cookie,403);
   const member=listPxbMembers(db,provider.as)[0];
@@ -118,7 +119,7 @@ test('first login registers only the stable A1 identity and local operations gra
   assert.equal((await login('pending')).res.headers.get('location'),'/login?error=access');
   assert.equal(listPxbMembers(db,provider.as)[0].user_enabled,0);
   assert.deepEqual(db.prepare('SELECT action FROM identity_audit ORDER BY id').all().map(row=>row.action),
-    ['registered','pending_login','grant_interviewer','login','revoke','login','disable']);
+    ['registered','candidate_login','grant_interviewer','login','revoke','login','disable']);
 });
 
 test('callbacks are browser-bound and one-time, and incorrect state or authorization code fails',async t=>{
@@ -248,7 +249,56 @@ test('HR imports a scoped roster, verifies first login, grants and removes inter
   await request('/api/interviews',second.cookie,401);
   assert.equal((await list()).find(m=>m.id===member.id).member_enabled,0);
   const revoked=await login('pending');
-  assert.equal((await request('/api/session',revoked.cookie,200)).user.role,'pending');
+  assert.equal((await request('/api/session',revoked.cookie,200)).user.role,'candidate');
   await request('/api/interviews',revoked.cookie,403);
   await request('/api/overview',revoked.cookie,403);
+});
+
+test('candidate owns a single profile, sees only personal schedules and can be granted HR',async t=>{
+  const {db,login,request}=await setup(t);
+  const hr=(await login('hr')).cookie;
+  const employee=(await login('pending')).cookie;
+  const id=(await request('/api/session',employee,200)).user.id;
+  const api='/api/my-applications';
+  assert.deepEqual(await request(api,employee,200),[]);
+  const profile=db.prepare('SELECT candidate_id FROM pxb_candidates WHERE user_id=?').get(id);
+  db.prepare('UPDATE applications SET candidate_id=? WHERE id=1').run(profile.candidate_id);
+  const rows=await request(api+'?candidate_id=2',employee,200);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].method,'视频面试');
+  assert.deepEqual(Object.keys(rows[0]).sort(),['interview_status','method','round','scheduled_at','status','title']);
+  await request('/api/candidates',employee,403);
+  const role='/api/members/role',grant={id,action:'grant',role:'hr'};
+  await request(role,employee,403,'POST',grant);
+  await request(role,hr,403,'POST',{...grant,id:1,action:'remove'});
+  await request(role,hr,200,'POST',grant);
+  await request(api,employee,401);
+  const promoted=(await login('pending')).cookie;
+  await request('/api/members',promoted,200);
+  await request(role,hr,200,'POST',{...grant,action:'remove'});
+  await request('/api/members',promoted,401);
+  assert.deepEqual(await request(api,(await login('pending')).cookie,200),rows);
+  assert.equal(db.prepare('SELECT count(*) n FROM pxb_candidates').get().n,1);
+  await request('/api/members/sync',hr,503,'POST',{});
+});
+
+test('directory fetch validates all pages before importing and keeps existing roles',async t=>{
+  const {db}=await setup(t);
+  const config={companyId:'101',directory:{url:'https://example.org/directory',token:'fixture'}};
+  const authorize=()=>({id:1,role:'hr'});
+  const load=other=>async (url,opts)=>{
+    const q=new URL(url).searchParams;
+    assert.equal(q.get('pxb_root_company_id'),'101');
+    assert.equal(opts.redirect,'error');
+    assert.equal(opts.headers.Authorization,'Bearer fixture');
+    const first=q.get('page')==='1';
+    return Response.json({total:2,items:[{name:'测试',pxb_student_id:first?200:201,
+      pxb_root_company_id:first?'101':other}]});
+  };
+  await assert.rejects(syncDirectory(db,config,authorize,load('102')),{status:502});
+  await assert.rejects(syncDirectory(db,config,()=>({role:'candidate'}),load('101')),{status:403});
+  assert.equal(db.prepare('SELECT count(*) n FROM pxb_accounts').get().n,3);
+  assert.equal((await syncDirectory(db,config,authorize,load('101'))).added,2);
+  assert.equal((await syncDirectory(db,config,authorize,load('101'))).unchanged,2);
+  assert.equal(db.prepare('SELECT role FROM memberships WHERE user_id=1').get().role,'hr');
 });

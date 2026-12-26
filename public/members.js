@@ -4,6 +4,8 @@ export async function openMembers(request) {
   dialog.setAttribute('aria-labelledby','member-heading');
   dialog.innerHTML=`
     <header><h2 id="member-heading">人员管理</h2><button class="btn secondary" data-close>关闭</button></header>
+    <div class="directory-action"><button class="btn primary" data-sync disabled>同步培训宝全员</button>
+      <span data-source>正在检查通讯录配置…</span></div>
     <details>
       <summary>导入培训宝名单</summary>
       <p>选择 UTF-8 CSV，或粘贴带表头的 Excel 数据。必填两列为学员 ID、姓名。可选列为根企业ID。</p>
@@ -19,7 +21,7 @@ export async function openMembers(request) {
   document.body.append(dialog);
   const find=selector=>dialog.querySelector(selector);
   const status=find('[role=status]'), search=find('[type=search]'), text=find('textarea');
-  let members=[], company, page=0, busy=false;
+  let members=[], company, self, syncAvailable, page=0, busy=false;
   find('[data-close]').onclick=()=>dialog.close();
   dialog.onclose=()=>dialog.remove();
   dialog.showModal();
@@ -40,19 +42,27 @@ export async function openMembers(request) {
       row.insertCell().textContent=m.student_id;
       const role=row.insertCell(), action=row.insertCell();
       if(!m.user_enabled){role.textContent='已停用';continue;}
-      if(m.role==='hr'){role.textContent='HR';continue;}
       if(!m.verified){role.textContent='待首次登录';continue;}
-      role.textContent=m.member_enabled?'面试官':'待授权';
-      const button=document.createElement('button');
-      button.className='btn secondary';
-      button.textContent=m.member_enabled?'撤销权限':'授权面试官';
-      button.disabled=busy;
-      button.onclick=()=>{
-        if(confirm('确认对 '+m.name+'（'+m.student_id+'）执行「'+button.textContent+'」？')){
-          update('/interviewer',{id:m.id,action:m.member_enabled?'remove':'grant'},'权限已更新，请该成员重新登录。');
-        }
-      };
-      action.append(button);
+      const current=m.member_enabled?m.role:'candidate';
+      role.textContent={hr:'HR',interviewer:'面试官',candidate:'面试者'}[current];
+      if(m.id===self){action.textContent='当前账号';continue;}
+      function addButton(label,role,operation){
+        const button=document.createElement('button');
+        button.className='btn secondary';
+        button.textContent=label;
+        button.disabled=busy;
+        button.onclick=()=>{
+          const hint=operation==='remove'?'重新登录后将以面试者身份进入。':
+            role==='hr'?'将获得全部招聘数据和人员授权权限，替换现有角色。':'将可查看分配给自己的面试资料。';
+          if(confirm('确认对 '+m.name+'（'+m.student_id+'）执行「'+label+'」？'+hint)){
+            update('/role',{id:m.id,action:operation,role},'权限已更新，请该成员重新登录。');
+          }
+        };
+        action.append(button);
+      }
+      if(current==='candidate')addButton('授权面试官','interviewer','grant');
+      if(current!=='hr')addButton('授权 HR','hr','grant');
+      if(current!=='candidate')addButton('撤销'+role.textContent+'权限',current,'remove');
     }
   }
 
@@ -60,6 +70,7 @@ export async function openMembers(request) {
     if(busy)return;
     busy=true;
     find('[data-import]').disabled=true;
+    find('[data-sync]').disabled=true;
     status.textContent='正在处理…';
     draw();
     try{
@@ -67,7 +78,7 @@ export async function openMembers(request) {
         const result=await request('/api/members'+path,{
           method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)
         });
-        if(path==='/import'){
+        if(path==='/import'||path==='/sync'){
           message='新增 '+result.added+' 人，更新 '+result.updated+' 人，已有 '+result.unchanged+' 人。';
           text.value='';
           find('[type=file]').value='';
@@ -79,15 +90,22 @@ export async function openMembers(request) {
       const data=await request('/api/members');
       members=data.members;
       company=data.company;
+      self=data.self;
+      syncAvailable=data.syncAvailable;
+      find('[data-source]').textContent=syncAvailable?'可拉取尚未登录的成员':'未配置通讯录接口，可先导入名单';
       find('h2').textContent='人员管理 · 企业 '+company;
-      status.textContent=message||'成员首次登录后可手动授权。';
+      status.textContent=message||'普通成员登录后自动成为面试者。HR 可另外授予管理或面试官权限。';
     }catch(error){status.textContent=error.message;}
     finally{
       busy=false;
       find('[data-import]').disabled=!company;
+      find('[data-sync]').disabled=!syncAvailable;
       draw();
     }
   }
+  find('[data-sync]').onclick=()=>{
+    if(confirm('同步企业 '+company+' 全部成员？将按学员 ID 新增成员或更新姓名，保留现有权限。'))update('/sync',{});
+  };
   search.oninput=()=>{page=0;draw();};
   find('[data-prev]').onclick=()=>{page--;draw();};
   find('[data-next]').onclick=()=>{page++;draw();};

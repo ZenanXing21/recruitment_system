@@ -151,11 +151,11 @@ test('server data directory, validated uploads, WAL snapshot and isolated restor
   assert.equal((await app.request(`/api/resumes/${resume.id}/download`)).status,403);
   ownerUser=1;
   const backupPath=join(temp,'backup');
-  assert.deepEqual(await createBackup(source,backupPath),{organization:'internal',schema:10,attachments:2});
+  assert.deepEqual(await createBackup(source,backupPath),{organization:'internal',schema:11,attachments:2});
   await assert.rejects(createBackup(source,backupPath),{code:'EEXIST'});
   await assert.rejects(createBackup(source,join(dataRoot,'nested')),/源目录之外/);
   const restoredRoot=join(temp,'restored');
-  assert.deepEqual(await restoreBackup(backupPath,restoredRoot),{organization:'internal',schema:10,attachments:2});
+  assert.deepEqual(await restoreBackup(backupPath,restoredRoot),{organization:'internal',schema:11,attachments:2});
   await assert.rejects(restoreBackup(backupPath,restoredRoot),{code:'EEXIST'});
   await assert.rejects(restoreBackup(backupPath,dataRoot),{code:'EEXIST'});
   const restored=await start(restoredRoot);

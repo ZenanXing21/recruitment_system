@@ -14,7 +14,7 @@ export function roster(db, config) {
     LEFT JOIN memberships m ON m.user_id=u.id
     WHERE p.company_id=? ORDER BY verified DESC,m.role IS NOT NULL,u.id DESC
   `).all(config.issuer.replace(/\/$/,''), config.companyId);
-  return {company:config.companyId, members};
+  return {company:config.companyId, members, syncAvailable:Boolean(config.directory)};
 }
 
 function readRows(text, company) {
@@ -36,6 +36,10 @@ function readRows(text, company) {
   const id=column(['学员ID','学员 ID','student_id','pxb_student_id']);
   const name=column(['姓名','学员姓名','name']);
   const root=column(['根企业ID','企业ID','pxb_root_company_id','company_id'],false);
+  return validateRows(records,id,name,root,company);
+}
+
+function validateRows(records,id,name,root,company) {
   const rows=new Map();
   for (const [index,record] of records.entries()) {
     const student=record[id].trim(), label=record[name].trim();
@@ -51,7 +55,10 @@ function readRows(text, company) {
 
 export function importRoster(db, config, actor, input) {
   if (input.company!==config.companyId) fail('请确认当前企业');
-  const rows=readRows(input.text,config.companyId);
+  return applyRows(db,config,actor,readRows(input.text,config.companyId));
+}
+
+function applyRows(db,config,actor,rows) {
   return transaction(db,()=>{
     const find=db.prepare('SELECT user_id FROM pxb_accounts WHERE company_id=? AND student_id=?');
     const rename=db.prepare('UPDATE users SET name=? WHERE id=? AND name<>?');
@@ -71,7 +78,8 @@ export function importRoster(db, config, actor, input) {
   });
 }
 
-export function assignInterviewer(db, config, actor, {id,action}) {
+export function assignRole(db, config, actor, {id,action,role='interviewer'}) {
+  if (!['hr','interviewer'].includes(role)) fail('请选择有效角色');
   if (!Number.isSafeInteger(id) || !['grant','remove'].includes(action)) fail('请选择成员和操作');
   return transaction(db,()=>{
     const member=db.prepare(`
@@ -79,15 +87,55 @@ export function assignInterviewer(db, config, actor, {id,action}) {
       JOIN external_identities e ON e.user_id=u.id LEFT JOIN memberships m ON u.id=m.user_id
       WHERE p.company_id=? AND u.id=? AND u.enabled AND e.provider='pxb' AND e.issuer=?
     `).get(config.companyId,id,config.issuer.replace(/\/$/,''));
-    if (!member || member.role==='hr' || id===actor.id) fail('仅可修改已登录且启用的普通员工',403);
+    if (!member || id===actor.id) fail('请由其他 HR 管理已登录且启用的账号',403);
+    if (member.enabled && member.role!==role && action==='remove') fail('角色已变更，请刷新后重试',409);
+    if (member.enabled && member.role==='hr' && role!=='hr') fail('请先撤销 HR 权限',409);
     const enabled=action==='grant' ? 1 : 0;
-    if ((member.enabled ?? 0)===enabled) return {changed:false};
+    if ((member.enabled ?? 0)===enabled && (!enabled || member.role===role)) return {changed:false};
     db.prepare(`
-      INSERT INTO memberships(user_id,organization_id,role,enabled) VALUES (?,?,'interviewer',?)
-      ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled
-    `).run(id,actor.organization_id,enabled);
+      INSERT INTO memberships(user_id,organization_id,role,enabled) VALUES (?,?,?,?)
+      ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,role=excluded.role
+    `).run(id,actor.organization_id,role,enabled);
     db.prepare('DELETE FROM login_sessions WHERE user_id=?').run(id);
-    auditIdentity(db,id,action+'_interviewer_by_'+actor.id);
+    auditIdentity(db,id,action+'_'+role+'_by_'+actor.id);
     return {changed:true};
   });
+}
+
+export async function syncDirectory(db,config,authorize,fetcher=fetch) {
+  if (!config.directory) fail('请联系运维配置培训宝通讯录接口',503);
+  const {url,token}=config.directory;
+  const records=[];
+  const signal=AbortSignal.timeout(60000);
+  let total;
+  try {
+    const endpoint=new URL(url);
+    if(endpoint.protocol!=='https:' || endpoint.username || endpoint.password) throw Error();
+    endpoint.searchParams.set('pxb_root_company_id',config.companyId);
+    endpoint.searchParams.set('page_size','200');
+    for(let page=1;page<=250;page++){
+      endpoint.searchParams.set('page',String(page));
+      const response=await fetcher(endpoint.href,{signal,redirect:'error',headers:{
+        Authorization:'Bearer '+token,Accept:'application/json'
+      }});
+      if(!response.ok)throw Error();
+      const data=await response.json();
+      total??=data.total;
+      if(!Number.isSafeInteger(total)||total<0||total>50000||total!==data.total||
+        !Array.isArray(data.items)||data.items.length>200||(!data.items.length&&total))throw Error();
+      for(const item of data.items){
+        const id=item.pxb_student_id;
+        if(!(typeof id==='string'||Number.isSafeInteger(id))||typeof item.name!=='string'||
+           String(item.pxb_root_company_id)!==config.companyId)throw Error();
+        records.push([String(id),item.name,config.companyId]);
+      }
+      if(records.length>=total)break;
+    }
+    if(records.length!==total)throw Error();
+  }catch{fail('通讯录拉取失败，请检查接口授权、企业 ID 和分页格式。未更改名单。',502);}
+  const rows=validateRows(records,0,1,2,config.companyId);
+  if(rows.size!==total)fail('通讯录分页中有重复学员，未更改名单',502);
+  const actor=await authorize();
+  if(actor.role!=='hr')fail('需要 HR 权限',403);
+  return applyRows(db,config,actor,rows);
 }
